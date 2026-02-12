@@ -1,0 +1,495 @@
+---
+title: "Statistical analysis of blood sample results"
+author: "Ninna"
+date: "2024-01-08"
+output: word_document
+editor_options: 
+  chunk_output_type: console
+---
+```{r, include=FALSE}
+library(readxl)
+library(dplyr)
+library(Epi)
+library(lme4)
+library(ggplot2)
+library(table1)
+```
+
+# Data management
+
+## Importing LAB Herlev data and merge with general info data
+
+Data on blood samples:
+```{r}
+LAB <- as.data.frame(
+  read_excel(
+    "L:/AuditData/Groenlandsdata/Brugere/Ninna/SUKKER/LAB Herlev/HGHPR165 SIM prøveoversigt.xlsx",
+    sheet="Ark1",na = "NS")
+)
+LAB <- rename(LAB,"SIM_ID"="Patient-ID")
+```
+
+Deleting
+- rows w. SIM34 (ID not used)
+- drop-outs before visit 2 (no blood samples for these) - IDs removed from public R code
+- variables that are not used
+```{r}
+LAB <- LAB[!(LAB$SIM_ID %in% "SIM34"), ]
+LAB <- LAB[!(LAB$SIM_ID %in% c("SIMXX", "SIMXX", "SIMXX")), ]
+LAB$`Løbe-nr.` <- NULL
+LAB$Tid <- NULL
+```
+
+### General info data (baseline data, genotype, info on intervention order):
+```{r}
+info <- read.csv("L:/AuditData/Groenlandsdata/Brugere/Ninna/SUKKER/diverse/participant_all_general_info_wBody_admix.csv",header=TRUE)
+table(info$First_diet)
+
+# remove some variables:
+info$X <- NULL
+info$Sensorik_kommentar <- NULL
+info$Medicin_kommentar <- NULL
+info$anden_kommentar <- NULL
+```
+
+Merge info with lab data:
+```{r}
+LAB2 <- merge(LAB, info, by="SIM_ID")
+```
+
+Making a variable that specify carrier status w. label:
+```{r}
+LAB2$cc <- factor(LAB2$Carrier1_Control0,labels=c("Non-carriers","Carriers"))
+table(LAB2$cc,LAB2$Carrier1_Control0)  #tjekker at den er lavet korrekt
+```
+
+
+## Making variables indicating what diet each participant is on, on the different visits
+
+### Here, before GL and before DK is pooled in the same level "0":
+```{r}
+LAB2$Diet = case_when(LAB2$Besøg %in% 2 & LAB2$First_diet %in% "GL" ~ "0",
+                      LAB2$Besøg %in% 2 & LAB2$First_diet %in% "DK" ~ "0",
+                      LAB2$Besøg %in% 3 & LAB2$First_diet %in% "GL" ~ "GL",
+                      LAB2$Besøg %in% 3 & LAB2$First_diet %in% "DK" ~ "DK",
+                      
+                      LAB2$Besøg %in% 4 & LAB2$First_diet %in% "GL" ~ "0",
+                      LAB2$Besøg %in% 4 & LAB2$First_diet %in% "DK" ~ "0",
+                      LAB2$Besøg %in% 5 & LAB2$First_diet %in% "GL" ~ "DK",
+                      LAB2$Besøg %in% 5 & LAB2$First_diet %in% "DK" ~ "GL")
+LAB2$Diet <- as.factor(LAB2$Diet)
+table(LAB2$Diet)
+
+# tjek at den er korrekt lavet:
+with(LAB2, ftable(Besøg, First_diet, Diet))
+```
+
+
+### Info on diet for the different visits with differentiation between baseline (before GL and before DK) 
+This is used for making a table1 later. (A number is added in the names to get the right order in the table).
+```{r}
+LAB2$Diet2 = case_when(LAB2$Besøg %in% 2 & LAB2$First_diet %in% "GL" ~ "1GLbefore",
+                       LAB2$Besøg %in% 2 & LAB2$First_diet %in% "DK" ~ "3DKbefore",
+                       LAB2$Besøg %in% 3 & LAB2$First_diet %in% "GL" ~ "2GLafter",
+                       LAB2$Besøg %in% 3 & LAB2$First_diet %in% "DK" ~ "4DKafter",
+                       
+                       LAB2$Besøg %in% 4 & LAB2$First_diet %in% "GL" ~ "3DKbefore",
+                       LAB2$Besøg %in% 4 & LAB2$First_diet %in% "DK" ~ "1GLbefore",
+                       LAB2$Besøg %in% 5 & LAB2$First_diet %in% "GL" ~ "4DKafter",
+                       LAB2$Besøg %in% 5 & LAB2$First_diet %in% "DK" ~ "2GLafter")
+
+LAB2$Diet2 <- as.factor(LAB2$Diet2)
+table(LAB2$Diet2)
+```
+
+## Making carry-over variable
+3 levels:
+0: no possible carry-over effect (for the first period)
+GL: when on the Western for those who had GL first
+DK: when on the GL diet for those who had DK first
+```{r}
+LAB2$CarryOver = case_when(LAB2$Besøg %in% c(2, 3) ~ "none",
+                           LAB2$Besøg %in% c(4, 5) & LAB2$First_diet %in% "GL" ~ "coGL",
+                           LAB2$Besøg %in% c(4, 5) & LAB2$First_diet %in% "DK" ~ "coDK")
+
+LAB2$CarryOver <- as.factor(LAB2$CarryOver)
+```
+
+## change besøg to factor and sted to factor
+```{r}
+LAB2$Besøg <- factor(LAB2$Besøg)
+LAB2$sted <- factor(LAB2$sted)
+```
+
+## Checks of above:
+```{r}
+table(LAB2$Diet2, LAB2$Besøg)
+table(LAB2$Diet2, LAB2$Diet)
+table(LAB2$Diet2, LAB2$CarryOver)
+```
+
+## remove non-compliant participant:
+SIMXX on GL diet, but keep the baseline data measurement (before GL) - ID removed from public R code
+```{r}
+LAB2_all <- LAB2  #save all data first
+LAB2 <- LAB2[! (LAB2$SIM_ID %in% "SIMXX" & LAB2$Diet %in% "GL"), ]
+```
+
+## making a variable to obtain estimates of the diet effect in both geno group:
+To get estimates for the effect of diet for each group, we make a new variable ccx, which is used instead of the interaction term 
+- ccx contains all combinations of cc*diet:
+```{r}
+LAB2$ccx <- with(LAB2,
+                 Relevel(interaction(cc,Diet), 
+                         list(1:1)))
+with(LAB2, table(ccx, cc))
+with(LAB2, table(ccx, Diet))
+```
+
+--------------------------------------------------------------------------------------------------
+
+# TABLE of data
+```{r}
+# making a Diet variable with labels (otherwise same as diet 2)
+LAB2$Diet3 <- factor(LAB2$Diet2,labels=c("Before Greenlandic diet", "After Greenlandic diet",
+                                          "Before Western diet",     "After Western diet"))
+table(LAB2$Diet3,LAB2$Diet2)  #tjekker at den er lavet korrekt
+
+label(LAB2$Cholesterol)        <- "Cholesterol"
+label(LAB2$Cholesterol_HDL)    <- "HDL-C"
+label(LAB2$Cholesterol_LDL)    <- "LDL-C"
+label(LAB2$Cholesterol_VLDL)   <- "VLDL-C"
+label(LAB2$NONHDLCHOL)         <- "Non-HDL-C"
+label(LAB2$Triglycerid)        <- "Triglycerides"
+label(LAB2$hsCRP)              <- "CRP"
+label(LAB2$Insulin)            <- "Insulin"
+ 
+table1(~ Cholesterol + Cholesterol_HDL + Cholesterol_LDL + Cholesterol_VLDL + 
+        NONHDLCHOL + Triglycerid + hsCRP + Insulin | Diet3*cc,
+      overall=F, data = LAB2, render.continuous=c(.="Median [Q1, Q3]"))   # .="Mean [SD]",
+
+# table with mean + SD as well: 
+table1(~ Cholesterol + Cholesterol_HDL + Cholesterol_LDL + Cholesterol_VLDL + 
+        NONHDLCHOL + Triglycerid + hsCRP + Insulin | Diet3*cc,
+      overall=F, data = LAB2)   # .="Mean [SD]",
+
+```
+
+--------------------------------------------------------------------------------------------------
+# BOX PLOTS with all datapoints
+```{r}
+# Create dot plot w. boxplot
+
+# Change order of Diet:
+# Get the unique levels of the variable in the order they appear in the data
+ordered_levels <- unique(LAB2$Diet)
+
+# Create a factor variable with ordered levels to get the same order in plot as in the data (otherwise it will sort alphabetically)
+LAB2$Dietf <- factor(LAB2$Diet, levels = ordered_levels)
+
+
+# Triglycerid
+tiff(filename = paste("L:/AuditData/Groenlandsdata/Brugere/Ninna/SUKKER/LAB Herlev/figures/boxplot_dots_Triglycerid.tif"), width = 16, height = 16, units = "cm", res=300, compression = "lzw")
+ggplot(LAB2, aes(x = Dietf, y = Triglycerid, fill = cc)) +
+    geom_jitter(position = position_jitterdodge(jitter.width = 0.2, dodge.width = 0.8), 
+              size = 3, alpha = 0.7, shape = 21, color = "white") +
+  geom_boxplot(width = 0.5, outlier.shape = NA, alpha = 0.2, position = position_dodge(width = 0.8)) +  # Suppress marking outliers with special symbol, since we're plotting all datapoints anyway. position_dodge: adjust distance between the pair of boxes
+  labs(x = "Diet", y = "Triglycerides (mmol/L)", fill="Group") +  #, fill="Group" changes the header of the legend
+  theme_minimal() +
+  scale_fill_manual(values = c("Carriers" = "magenta3", "Non-carriers" = "mediumaquamarine")) +
+  scale_x_discrete(labels = c("Baseline","Greenlandic", "Western")) # Change the labels here
+dev.off()
+
+# Insulin
+# revised according to Diabetologia requirements
+tiff(filename = paste("L:/AuditData/Groenlandsdata/Brugere/Ninna/SUKKER/LAB Herlev/figures/boxplot_dots_Insulin_REVISED2nd.tif"), width = 16, height = 16, units = "cm", res=300, compression = "lzw")
+ggplot(LAB2, aes(x = Dietf, y = Insulin, fill = cc)) +
+    geom_jitter(position = position_jitterdodge(jitter.width = 0.2, dodge.width = 0.8), 
+              size = 3, alpha = 0.7, shape = 21, color = "white") +
+  geom_boxplot(width = 0.5, outlier.shape = NA, alpha = 0.2, position = position_dodge(width = 0.8)) +
+  labs(x = "Diet", y = "Insulin (pmol/l)", fill="Group") +  
+  theme_minimal() +
+  scale_fill_manual(values = c("Carriers" = "magenta3", "Non-carriers" = "mediumaquamarine")) +
+    theme(panel.grid = element_blank()) +
+  theme(
+    axis.line = element_line(color = "black", linewidth = 0.5),
+    axis.ticks = element_line(color = "black"),
+    axis.text.x  = element_text(size = 14, color = "black"),
+    axis.text.y  = element_text(size = 14, color = "black"),
+    axis.title.x = element_text(size = 14),
+    axis.title.y = element_text(size = 14),
+    legend.title = element_text(size = 14),
+    legend.text  = element_text(size = 14)) +
+  scale_x_discrete(labels = c("Baseline","Greenlandic", "Western")) + # Change the labels here
+  scale_y_continuous(
+    limits = c(0, 250),   # or whatever bounds you want shown
+    expand = expansion(mult = c(0, 0))
+  )
+dev.off()
+
+
+# Create the boxplot with all data points
+ggplot(ALL_long4, aes(x = Dietf, y = CV, fill = cc)) +
+  geom_jitter(position = position_jitterdodge(jitter.width = 0.2, dodge.width = 0.8), 
+              size = 3, alpha = 0.7, shape = 21, color = "white") +
+  geom_boxplot(width = 0.5, outlier.shape = NA, alpha = 0.2, position = position_dodge(width = 0.8)) +  # Suppress marking outliers with special symbol, since we're plotting all datapoints anyway. position_dodge: adjust distance between the pair of boxes
+  labs(x = "Diet", y = "Coefficient of variation (%)", fill="Group") +  #, fill="Group" changes the header of the legend
+  theme_minimal() +
+  scale_fill_manual(values = c("Carriers" = "magenta3", "Non-carriers" = "mediumaquamarine")) +
+  theme(panel.grid = element_blank()) +
+  theme(axis.text = element_text(color = "black")) +
+  theme(
+    axis.line = element_line(color = "black", linewidth = 0.5),
+    axis.ticks = element_line(color = "black")
+  ) +
+  scale_x_discrete(labels = c("Greenlandic", "Western")) + # Change the labels here
+  #ggtitle("Coefficient of variation") +
+  theme(plot.title = element_text(hjust = 0.5)) +  # Center the title horizontally
+  scale_y_continuous(limits = c(5, 25))
+
+
+# Cholesterol
+tiff(filename = paste("L:/AuditData/Groenlandsdata/Brugere/Ninna/SUKKER/LAB Herlev/figures/boxplot_dots_Cholesterol.tif"), width = 16, height = 16, units = "cm", res=300, compression = "lzw")
+ggplot(LAB2, aes(x = Dietf, y = Cholesterol, fill = cc)) +
+    geom_jitter(position = position_jitterdodge(jitter.width = 0.2, dodge.width = 0.8), 
+              size = 3, alpha = 0.7, shape = 21, color = "white") +
+  geom_boxplot(width = 0.5, outlier.shape = NA, alpha = 0.2, position = position_dodge(width = 0.8)) +
+  labs(x = "Diet", y = "Total cholesterol (mmol/L)", fill="Group") +  
+  theme_minimal() +
+  scale_fill_manual(values = c("Carriers" = "magenta3", "Non-carriers" = "mediumaquamarine")) +
+  scale_x_discrete(labels = c("Baseline","Greenlandic", "Western")) # Change the labels here
+dev.off()
+
+
+# Cholesterol_HDL
+tiff(filename = paste("L:/AuditData/Groenlandsdata/Brugere/Ninna/SUKKER/LAB Herlev/figures/boxplot_dots_Cholesterol_HDL.tif"), width = 16, height = 16, units = "cm", res=300, compression = "lzw")
+ggplot(LAB2, aes(x = Dietf, y = Cholesterol_HDL, fill = cc)) +
+    geom_jitter(position = position_jitterdodge(jitter.width = 0.2, dodge.width = 0.8), 
+              size = 3, alpha = 0.7, shape = 21, color = "white") +
+  geom_boxplot(width = 0.5, outlier.shape = NA, alpha = 0.2, position = position_dodge(width = 0.8)) +
+  labs(x = "Diet", y = "HDL-cholesterol (mmol/L)", fill="Group") +  
+  theme_minimal() +
+  scale_fill_manual(values = c("Carriers" = "magenta3", "Non-carriers" = "mediumaquamarine")) +
+  scale_x_discrete(labels = c("Baseline","Greenlandic", "Western")) # Change the labels here
+dev.off()
+
+# Cholesterol_LDL
+tiff(filename = paste("L:/AuditData/Groenlandsdata/Brugere/Ninna/SUKKER/LAB Herlev/figures/boxplot_dots_Cholesterol_LDL.tif"), width = 16, height = 16, units = "cm", res=300, compression = "lzw")
+ggplot(LAB2, aes(x = Dietf, y = Cholesterol_LDL, fill = cc)) +
+    geom_jitter(position = position_jitterdodge(jitter.width = 0.2, dodge.width = 0.8), 
+              size = 3, alpha = 0.7, shape = 21, color = "white") +
+  geom_boxplot(width = 0.5, outlier.shape = NA, alpha = 0.2, position = position_dodge(width = 0.8)) +
+  labs(x = "Diet", y = "LDL-cholesterol (mmol/L)", fill="Group") +  
+  theme_minimal() +
+  scale_fill_manual(values = c("Carriers" = "magenta3", "Non-carriers" = "mediumaquamarine")) +
+  scale_x_discrete(labels = c("Baseline","Greenlandic", "Western")) # Change the labels here
+dev.off()
+
+# Cholesterol_VLDL
+tiff(filename = paste("L:/AuditData/Groenlandsdata/Brugere/Ninna/SUKKER/LAB Herlev/figures/boxplot_dots_Cholesterol_VLDL.tif"), width = 16, height = 16, units = "cm", res=300, compression = "lzw")
+ggplot(LAB2, aes(x = Dietf, y = Cholesterol_VLDL, fill = cc)) +
+    geom_jitter(position = position_jitterdodge(jitter.width = 0.2, dodge.width = 0.8), 
+              size = 3, alpha = 0.7, shape = 21, color = "white") +
+  geom_boxplot(width = 0.5, outlier.shape = NA, alpha = 0.2, position = position_dodge(width = 0.8)) +
+  labs(x = "Diet", y = "VLDL-cholesterol (mmol/L)", fill="Group") +  
+  theme_minimal() +
+  scale_fill_manual(values = c("Carriers" = "magenta3", "Non-carriers" = "mediumaquamarine")) +
+  scale_x_discrete(labels = c("Baseline","Greenlandic", "Western")) # Change the labels here
+dev.off()
+
+# NONHDLCHOL
+tiff(filename = paste("L:/AuditData/Groenlandsdata/Brugere/Ninna/SUKKER/LAB Herlev/figures/boxplot_dots_NONHDLCHOL.tif"), width = 16, height = 16, units = "cm", res=300, compression = "lzw")
+ggplot(LAB2, aes(x = Dietf, y = NONHDLCHOL, fill = cc)) +
+    geom_jitter(position = position_jitterdodge(jitter.width = 0.2, dodge.width = 0.8), 
+              size = 3, alpha = 0.7, shape = 21, color = "white") +
+  geom_boxplot(width = 0.5, outlier.shape = NA, alpha = 0.2, position = position_dodge(width = 0.8)) +
+  labs(x = "Diet", y = "Non-HDL-cholesterol (mmol/L)", fill="Group") +  
+  theme_minimal() +
+  scale_fill_manual(values = c("Carriers" = "magenta3", "Non-carriers" = "mediumaquamarine")) +
+  scale_x_discrete(labels = c("Baseline","Greenlandic", "Western")) # Change the labels here
+dev.off()
+
+
+# hsCRP
+tiff(filename = paste("L:/AuditData/Groenlandsdata/Brugere/Ninna/SUKKER/LAB Herlev/figures/boxplot_dots_hsCRP.tif"), width = 16, height = 16, units = "cm", res=300, compression = "lzw")
+ggplot(LAB2, aes(x = Dietf, y = hsCRP, fill = cc)) +
+    geom_jitter(position = position_jitterdodge(jitter.width = 0.2, dodge.width = 0.8), 
+              size = 3, alpha = 0.7, shape = 21, color = "white") +
+  geom_boxplot(width = 0.5, outlier.shape = NA, alpha = 0.2, position = position_dodge(width = 0.8)) +
+  labs(x = "Diet", y = "C-reactive protein (mg/L)", fill="Group") + 
+  theme_minimal() +
+  scale_fill_manual(values = c("Carriers" = "magenta3", "Non-carriers" = "mediumaquamarine")) +
+  scale_x_discrete(labels = c("Baseline","Greenlandic", "Western")) 
+dev.off()
+
+```
+
+
+
+--------------------------------------------------------------------------------------------------
+
+# Statistical analysis
+
+Making before measurements the reference:
+```{r}
+LAB2$Diet <- relevel(LAB2$Diet, ref = "0")
+```
+
+## FIRST CHECK if baseline measures can be pooled
+If baseline before each diet are not different (which they should not be --> pool them in the model). Use Diet2 to check:
+```{r}
+mtrig_tjek <- lmer(Triglycerid ~ cc + Diet2 + age + Sex + BMI + sted + INUadmix +
+                     CarryOver + Besøg + (1 | SIM_ID), data=LAB2)
+summary(mtrig_tjek)
+round(ci.lin(mtrig_tjek),3)
+```
+Reference is "1GLbefore" and "3DKbefore" is not sign. different (beta=-0.181, p=0.3)
+--> okay to pool baseline
+
+
+## FUNCTION to analyse all outcomes
+The function makes an diet*geno interaction model, and make a residual plot and a QQ-plot to check model assumptions. An additive model is made, and the significance of the interaction is tested by using anova on the two models. Estimates saved are differences between the effect of the Greenlandic and Western diet for each genotype and the p-value for the interaction (from the anova).
+```{r}
+interf <- function(outcome) {
+  interform <- paste0(outcome, " ~ cc*Diet + age + Sex + BMI + sted + INUadmix + CarryOver + Besøg + (1 | SIM_ID)")
+  inter <- lmer(as.formula(interform), data=LAB2)
+  interres <- round(ci.lin(inter), 3)
+  
+  # Looking if model assumptions are met (residual plot):
+  tiff(filename = paste("L:/AuditData/Groenlandsdata/Brugere/Ninna/SUKKER/LAB Herlev/figures/residplot_", outcome, ".tif"), width = 23, height = 23, units = "cm", res=300, compression = "lzw")
+  print(plot(inter))
+  dev.off()
+  tiff(filename = paste("L:/AuditData/Groenlandsdata/Brugere/Ninna/SUKKER/LAB Herlev/figures/qqplot_", outcome, ".tif"), width = 23, height = 23, units = "cm", res=300, compression = "lzw")
+  qqnorm(resid(inter))
+  qqline(resid(inter))
+  dev.off()
+  
+  
+  ### Test interaction effect by making an additive model and test if the interaction is significant using anova:
+  addform <- paste0(outcome, " ~ cc + Diet + age + Sex + BMI + sted + INUadmix + CarryOver + Besøg + (1 | SIM_ID)")
+  add <- lmer(as.formula(addform), data=LAB2)
+  anova_result <- anova(inter,add)
+  # extract p-value for reporting:
+  pval <- round(anova_result$Pr[2],3)
+
+  
+  ### OBTAINING estimates of diet effect in both geno group using the ccx + genotype variables instead of the interaction:
+  # This model using ccx yields the same model as when using the diet*cc interaction term (can tell by the random effects from the model summary). Here the age and BMI are centered using the function 'I', i.e. the intercept will be for someone aged 50 with BMI=25, hence, meaningfull (alternatively, if 'I' is not used, the intercept is for someone age 0 years and BMI=0).
+  interccxform <- paste0(outcome, " ~ ccx + I(age-50) + Sex + I(BMI-25) + sted + INUadmix + CarryOver + Besøg + (1 | SIM_ID)")
+  interccx <- lmer(as.formula(interccxform), data=LAB2)
+  
+  ccx_output <- round(ci.lin(interccx),2)
+
+  # To get estimated for the difference between western and greenlandic diet for carriers and controls, resp., we make a multiplicationmatrix:
+  # - For controls: here we specify factors to multiply with the estimates to calculate the difference: DKeffect-GLeffect for controls
+  # - For carriers: here we specify factors to multiply with the estimates to calculate the difference: DKeffect-GLeffect for carriers
+  cm <- rbind(control = c(0, 1, 0, -1, 0),   
+             carrier = c(0, 0, 1, 0, -1))
+
+# multiplication matrix is used with the model and results are saved:
+  ccxres <- as.data.frame(
+    round(ci.lin(interccx, subset = "ccx", ctr.mat = cm),2))
+
+# gather estimate and 95% CI i 1 column:
+  ccxres$estCI95 <- paste(ccxres$Estimate, " (", ccxres$`2.5%`, ",", ccxres$`97.5%`, ")", sep="")
+
+# remove old columns and transpose result, so carriers and controls get each a column and not a row:
+  ccxres2 <- t(ccxres[,c("estCI95")])
+  colnames(ccxres2) <- c("control", "carrier")
+  rownames(ccxres2) <- outcome
+
+# Estimates saved with p-value for interaction effekt
+  RESULT <- cbind(ccxres2, pval)
+  
+  # return the following (use list to return multiple things):
+  return(list(interaction_model = interres,
+              ccx_output = ccx_output,
+              deltaDiet_pInteraction = RESULT))
+  }
+```
+  
+```{r}
+Triglycerid_table      <- interf("Triglycerid")  
+Insulin_table          <- interf("Insulin")
+Cholesterol_table      <- interf("Cholesterol")
+Cholesterol_HDL_table  <- interf("Cholesterol_HDL")
+Cholesterol_LDL_table  <- interf("Cholesterol_LDL")
+Cholesterol_VLDL_table <- interf("Cholesterol_VLDL")
+NONHDLCHOL_table       <- interf("NONHDLCHOL")
+hsCRP_table            <- interf("hsCRP")
+
+
+# save RESULT part of above for all outcomes and rbind them
+
+Triglycerid_table2      <- as.data.frame(Triglycerid_table$deltaDiet_pInteraction)
+Insulin_table2          <- as.data.frame(Insulin_table$deltaDiet_pInteraction)
+Cholesterol_table2      <- as.data.frame(Cholesterol_table$deltaDiet_pInteraction)
+Cholesterol_HDL_table2  <- as.data.frame(Cholesterol_HDL_table$deltaDiet_pInteraction)
+Cholesterol_LDL_table2  <- as.data.frame(Cholesterol_LDL_table$deltaDiet_pInteraction)
+Cholesterol_VLDL_table2 <- as.data.frame(Cholesterol_VLDL_table$deltaDiet_pInteraction)
+NONHDLCHOL_table2       <- as.data.frame(NONHDLCHOL_table$deltaDiet_pInteraction)
+hsCRP_table2            <- as.data.frame(hsCRP_table$deltaDiet_pInteraction)
+
+restable <- rbind(
+  Cholesterol_table2, 
+  Cholesterol_HDL_table2, 
+  Cholesterol_LDL_table2, 
+  Cholesterol_VLDL_table2, 
+  NONHDLCHOL_table2, 
+  Triglycerid_table2,
+  hsCRP_table2, 
+  Insulin_table2
+)
+
+# open dataframe restable
+```
+
+
+
+
+# Prediction data frame
+predicted change on the Greenlandic diet in a control individual and a carrier.
+To predict levels of two individuals that are identical except for genotype to estimate how much larger the (predicted) value is of the carrier compared to the control (can't just use the intercept from the model, as that is the value for a person where all values of the covariates = 0, i.e. a very odd person)
+```{r}
+##### Predicted change in Insulin in a CONTROL, before and after GL diet:
+(m <- paste0("Insulin", " ~ Diet * cc + age + BMI + Sex + sted + INUadmix + CarryOver + Besøg + (1 | SIM_ID)"))   # the model
+l <- lmer(as.formula(m), data=LAB2)   # running the model
+
+summary(l)
+
+#new data frame : wanted values of covariates for the two indivifduals to be compared - a control before and after GL diet
+nd <- data.frame(cc  = c("Non-carriers","Non-carriers") , 
+                 Diet = c("0", "GL"),
+                 age = c(55,55),   #median age = 54.2, so we choose 55.
+                 Sex = c("F","F"), #most are females
+                 BMI = c(25,25),   # close to median BMI
+                 sted = c("2", "2"),
+                 INUadmix = c(0.73, 0.73),
+                 CarryOver = c("none","none"),
+                 Besøg = c("3", "3"))
+
+(pp <- predict(l,nd, re.form=NA))  # the predicted values of the two
+diff(pp)               # the difference in predicted values (= beta from the model)
+#How much higher (or lower) is the persons level %:
+round(diff(pp)/pp[1]*100,1)  # Insulin is predicted 28% lower in controls after GL diet.
+
+
+##### Predicted change in Insulin in a CARRIER, before and after GL diet:
+
+#new data frame : wanted values of covariates for the two indivifduals to be compared - a CARRIER before and after GL diet
+nd <- data.frame(cc  = c("Carriers","Carriers") , 
+                 Diet = c("0", "GL"),
+                 age = c(55,55),   #median age = 54.2, so we choose 55.
+                 Sex = c("F","F"), #most are females
+                 BMI = c(25,25),   # close to median BMI
+                 sted = c("2", "2"),
+                 INUadmix = c(0.73, 0.73),
+                 CarryOver = c("none","none"),
+                 Besøg = c("3", "3"))
+
+(pp <- predict(l,nd, re.form=NA))  # the predicted values of the two
+diff(pp)               # the difference in predicted values (= beta from the model)
+#How much higher (or lower) is the persons level %:
+round(diff(pp)/pp[1]*100,1)  # Insulin is predicted 5.1% HIGHER in CARRIERS after GL diet.
+```
+
